@@ -1,0 +1,37 @@
+{
+  "audio_dirs": {
+    "time": "Time",
+    "temperature": "Temperature",
+    "humidity": "Humidity"
+  },
+  "audio_root": "",
+  "output_dir": "output",
+  "city": "",
+  "latitude": 0.0,
+  "longitude": 0.0,
+  "weather_refresh_minutes": 10,
+  "pause_ms": 650,
+  "voice_volume": 1.0,
+  "music_volume": 0.18,
+  "debounce_ms": 700,
+  "cooldown_ms": 350,
+  "background_music": "",
+  "use_background_music": false,
+  "timer_mode": "off",
+  "timer_interval_minutes": 15,
+  "audio_device": "",
+  "monitor_audio": false,
+  "adaptive_ai_enabled": false,
+  "adaptive_ai_apply_parameters": false,
+  "adaptive_ai_auto_execute": false,
+  "auto_finish_enabled": false,
+  "auto_finish_action": "time",
+  "silence_threshold_dbfs": -44.0,
+  "silence_hold_seconds": 3.0,
+  "silence_wait_seconds": 1.0,
+  "auto_cooldown_seconds": 30.0,
+  "quick_clips": [
+    "",
+    ""
+  ]
+}

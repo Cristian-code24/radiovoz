@@ -1,0 +1,5 @@
+PySide6>=6.8,<7
+pygame-ce>=2.5.3,<3
+requests>=2.31,<3
+imageio-ffmpeg>=0.5.1,<1
+# En Linux, pactl/parec los proporciona el paquete de sistema pulseaudio-utils.
