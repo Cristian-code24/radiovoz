@@ -12,7 +12,7 @@ from uuid import uuid4
 os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
 
 from PySide6.QtCore import QLocale, QObject, QSignalBlocker, QThread, QTimer, Qt, Signal
-from PySide6.QtGui import QFont, QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QFont, QFontDatabase, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -75,6 +75,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "adaptive_ai_enabled": False,
     "adaptive_ai_apply_parameters": False,
     "adaptive_ai_auto_execute": False,
+    "adaptive_ai_conservative": False,
+    "adaptive_ai_max_per_hour": 2,
+    "adaptive_ai_min_spacing_minutes": 5,
     "auto_finish_enabled": False,
     "auto_finish_action": "time",
     "silence_threshold_dbfs": -48.0,
@@ -199,6 +202,11 @@ class RadioAnnouncer(QMainWindow):
             _user_data_dir() / "ai_memory.json",
             enabled=bool(self.config.get("adaptive_ai_enabled", False)),
         )
+        self.ai.configure_scheduling(
+            int(self.config.get("adaptive_ai_max_per_hour", 2)),
+            int(self.config.get("adaptive_ai_min_spacing_minutes", 5)),
+            bool(self.config.get("adaptive_ai_conservative", False)),
+        )
         self.stats = SessionStats(_stats_path())
         if self.stats.load_warning:
             QTimer.singleShot(0, lambda: self.log(self.stats.load_warning))
@@ -215,6 +223,7 @@ class RadioAnnouncer(QMainWindow):
         self._next_weather_refresh = datetime.min
         self._last_silence_at: float | None = None
         self._last_announcement_at: float | None = None
+        self._last_hour_action_at: float | None = None
         self._last_action: str | None = None
         self._last_action_songs = 0
         self._songs_since_announcement = 0
@@ -413,6 +422,15 @@ class RadioAnnouncer(QMainWindow):
         self.ai_apply_parameters = QCheckBox(
             "Aplicar parámetros IA automáticamente (desactivado = solo sugerir)"
         )
+        self.ai_conservative = QCheckBox("Modo conservador")
+        self.ai_max_per_hour = QSpinBox()
+        self.ai_max_per_hour.setRange(1, 5)
+        self.ai_max_per_hour.setSuffix(" por hora")
+        self.ai_min_spacing = QSpinBox()
+        self.ai_min_spacing.setRange(1, 60)
+        self.ai_min_spacing.setSuffix(" min")
+        self.ai_dislike_button = QPushButton("No me gustó la última locución")
+        self.ai_dislike_button.setObjectName("stopButton")
         self.reset_ai_button = QPushButton("Reiniciar memoria IA")
         self.ai_suggestion_label = QLabel("Sugerencia: activa el monitor para analizar la salida.")
         self.ai_suggestion_label.setWordWrap(True)
@@ -438,7 +456,13 @@ class RadioAnnouncer(QMainWindow):
         automation_layout.addWidget(self.ai_auto_execute, 7, 0, 1, 3)
         automation_layout.addWidget(self.reset_ai_button, 7, 3)
         automation_layout.addWidget(self.ai_apply_parameters, 8, 0, 1, 4)
-        automation_layout.addWidget(self.ai_suggestion_label, 9, 0, 1, 4)
+        automation_layout.addWidget(self.ai_conservative, 9, 0)
+        automation_layout.addWidget(QLabel("Máximo IA"), 9, 1)
+        automation_layout.addWidget(self.ai_max_per_hour, 9, 2)
+        automation_layout.addWidget(QLabel("Espaciado"), 9, 3)
+        automation_layout.addWidget(self.ai_min_spacing, 10, 0)
+        automation_layout.addWidget(self.ai_dislike_button, 10, 1, 1, 3)
+        automation_layout.addWidget(self.ai_suggestion_label, 11, 0, 1, 4)
         layout.addWidget(automation)
 
         settings = QGroupBox("Preferencias de cabina")
@@ -561,6 +585,15 @@ class RadioAnnouncer(QMainWindow):
         self.ai_apply_parameters.setChecked(
             bool(self.config.get("adaptive_ai_apply_parameters", False))
         )
+        self.ai_conservative.setChecked(
+            bool(self.config.get("adaptive_ai_conservative", False))
+        )
+        self.ai_max_per_hour.setValue(
+            int(self.config.get("adaptive_ai_max_per_hour", 2))
+        )
+        self.ai_min_spacing.setValue(
+            int(self.config.get("adaptive_ai_min_spacing_minutes", 5))
+        )
         self.ai_auto_execute.setEnabled(self.ai.enabled)
         self.ai_apply_parameters.setEnabled(self.ai.enabled)
         action_index = self.auto_action_combo.findData(
@@ -584,6 +617,7 @@ class RadioAnnouncer(QMainWindow):
         self.ai_toggle.toggled.connect(self._on_ai_toggled)
         self.ai_auto_execute.toggled.connect(self._on_ai_auto_execute_toggled)
         self.ai_apply_parameters.toggled.connect(self._on_ai_apply_parameters_toggled)
+        self.ai_dislike_button.clicked.connect(self._record_ai_dislike)
         self.reset_ai_button.clicked.connect(self._reset_ai_memory)
         self.statistics_button.clicked.connect(self._open_statistics)
         self.timer_mode.currentIndexChanged.connect(self._persist_timer_settings)
@@ -860,6 +894,8 @@ class RadioAnnouncer(QMainWindow):
         was_restarted = self.engine.last_playback_restarted
         self._last_action = action
         self._last_announcement_at = time.monotonic()
+        if action in ("time", "bulletin"):
+            self._last_hour_action_at = time.monotonic()
         songs_since_last = self._songs_since_announcement
         self._last_action_songs = songs_since_last
         self._songs_since_announcement = 0
@@ -1127,7 +1163,8 @@ class RadioAnnouncer(QMainWindow):
             )
             self.ai_suggestion_label.setText(
                 f"Sugerencia IA: {self._action_label(suggestion)} "
-                f"({self._songs_since_announcement} silencios desde la última locución)."
+                f"({self._songs_since_announcement} silencios desde la última locución). "
+                + self.ai.daily_summary()
             )
             self._record_stat(
                 "suggestion",
@@ -1331,6 +1368,37 @@ class RadioAnnouncer(QMainWindow):
         if self.ai.enabled:
             self._manual_policy()
 
+    def _record_ai_dislike(self) -> None:
+        if not self.ai.enabled:
+            QMessageBox.information(
+                self,
+                "Aprendizaje IA",
+                "Activa la IA Adaptativa para registrar esta penalización.",
+            )
+            return
+        action = self._last_action
+        if not action:
+            QMessageBox.information(
+                self,
+                "Aprendizaje IA",
+                "Todavía no hay una locución reciente para penalizar.",
+            )
+            return
+        try:
+            self.ai.record_dislike(
+                action,
+                datetime.now().hour,
+                self._last_action_songs,
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            self.log(f"No se pudo registrar la penalización IA: {error}")
+            return
+        self.log(f"Locución '{self._action_label(action)}' marcada como no deseada.")
+        self.ai_suggestion_label.setText(
+            f"Penalización aplicada: {self._action_label(action)}. "
+            + self.ai.daily_summary()
+        )
+
     def _reset_ai_memory(self) -> None:
         answer = QMessageBox.question(
             self,
@@ -1370,6 +1438,16 @@ class RadioAnnouncer(QMainWindow):
         fire_key = now.strftime("%Y-%m-%d %H:%M")
         if should_fire and self._last_timer_fire != fire_key:
             self._last_timer_fire = fire_key
+            if (
+                self._last_hour_action_at is not None
+                and time.monotonic() - self._last_hour_action_at < 55 * 60
+            ):
+                remaining = 55 * 60 - (time.monotonic() - self._last_hour_action_at)
+                self.log(
+                    f"Programador pospuesto: faltan {int(remaining // 60)} min "
+                    "para repetir una locución horaria."
+                )
+                return
             self.log(f"Programador: boletín automático ({mode}).")
             self._dispatch_action("bulletin", automatic=True)
 
@@ -1499,6 +1577,9 @@ class RadioAnnouncer(QMainWindow):
                 "adaptive_ai_enabled": self.ai_toggle.isChecked(),
                 "adaptive_ai_apply_parameters": self.ai_apply_parameters.isChecked(),
                 "adaptive_ai_auto_execute": self.ai_auto_execute.isChecked(),
+                "adaptive_ai_conservative": self.ai_conservative.isChecked(),
+                "adaptive_ai_max_per_hour": self.ai_max_per_hour.value(),
+                "adaptive_ai_min_spacing_minutes": self.ai_min_spacing.value(),
                 "auto_finish_enabled": self.auto_finish_toggle.isChecked(),
             }
         )
@@ -1509,6 +1590,21 @@ class RadioAnnouncer(QMainWindow):
             QMessageBox.critical(self, "Error de configuración", str(error))
             return
         policy = self._manual_policy()
+        if self.ai.enabled:
+            try:
+                self.ai.record_manual_preferences(
+                    self.silence_threshold.value(),
+                    self.silence_hold.value(),
+                    self.silence_wait.value(),
+                    self.auto_cooldown.value(),
+                )
+                self.ai.configure_scheduling(
+                    self.ai_max_per_hour.value(),
+                    self.ai_min_spacing.value(),
+                    self.ai_conservative.isChecked(),
+                )
+            except (OSError, RuntimeError, ValueError) as error:
+                self.log(f"No se pudo guardar las preferencias manuales: {error}")
         if self.monitor.running:
             self.monitor.configure(
                 policy.silence_threshold_dbfs, policy.hold_seconds
@@ -1559,6 +1655,10 @@ def _set_application_font(app: QApplication) -> None:
 
 def main() -> int:
     app = QApplication(sys.argv)
+    app.setApplicationName("radio-voz")
+    app.setApplicationDisplayName("Radio Voz")
+    app.setDesktopFileName("radio-voz")
+    app.setWindowIcon(QIcon(str(ROOT / "assets" / "radio-voz.svg")))
     _set_application_font(app)
     try:
         window = RadioAnnouncer()

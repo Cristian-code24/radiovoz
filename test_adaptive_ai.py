@@ -42,7 +42,28 @@ class AdaptiveAITests(unittest.TestCase):
             self.assertEqual(saved["contexts"]["2:2"]["bulletin"], {"wins": 6.5, "losses": 1.0})
             self.assertEqual(saved["cooldown_adjustment_seconds"], 1.0)
             reloaded = AdaptiveAI(path, enabled=True)
+            reloaded._memory["last_action_at"] = 0.0
+            reloaded._memory["last_action"] = ""
+            reloaded._memory["hourly_counts"] = {}
+            reloaded._memory["max_locutions_per_hour"] = 5
             self.assertEqual(reloaded.recommend_action(14, 20, 2), "bulletin")
+
+    def test_manual_preferences_are_persisted_and_reloaded(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "ai_memory.json"
+            ai = AdaptiveAI(path, enabled=True)
+            ai.record_manual_preferences(-50.0, 4.0, 2.0, 45.0)
+
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            preferences = saved["manual_preferences"]
+            self.assertEqual(preferences["samples"], 1)
+            self.assertEqual(preferences["silence_threshold_dbfs"], -50.0)
+            self.assertEqual(preferences["silence_hold_seconds"], 4.0)
+            self.assertEqual(preferences["silence_wait_seconds"], 2.0)
+            self.assertEqual(preferences["auto_cooldown_seconds"], 45.0)
+
+            reloaded = AdaptiveAI(path, enabled=True)
+            self.assertIn("1 preferencias manuales guardadas", reloaded.manual_preferences_reason())
 
     def test_policy_adapts_threshold_and_wait_but_keeps_manual_settings_when_off(self) -> None:
         with TemporaryDirectory() as temporary:
@@ -114,6 +135,55 @@ class AdaptiveAITests(unittest.TestCase):
             self.assertEqual(ai.recommend_action(9, 0, 1), "time")
             self.assertEqual(ai.recommend_action(9, 15, 3), "bulletin")
             self.assertEqual(ai.recommend_action(9, 15, 1), "time")
+
+    def test_hourly_action_waits_at_least_fifty_five_minutes(self) -> None:
+        with TemporaryDirectory() as temporary:
+            ai = AdaptiveAI(Path(temporary) / "ai_memory.json", enabled=True)
+            ai.record_action("time", 9, 0)
+
+            ai._memory["last_time_announcement_at"] = ai._memory["last_time_announcement_at"] - (30 * 60)
+            self.assertEqual(
+                ai.recommend_action(9, 30, 1),
+                "temperature",
+            )
+
+            ai._memory["last_time_announcement_at"] = ai._memory["last_time_announcement_at"] - (150 * 60)
+            self.assertEqual(
+                ai.recommend_action(9, 30, 1),
+                "time",
+            )
+
+    def test_scheduling_limit_spacing_and_dislike_are_persisted(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "ai_memory.json"
+            ai = AdaptiveAI(path, enabled=True)
+            ai.configure_scheduling(1, 10, True)
+            ai.record_action("time", 9, 0)
+            ai.record_dislike("temperature", 9, 1)
+
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertTrue(saved["conservative_mode"])
+            self.assertEqual(saved["max_locutions_per_hour"], 1)
+            self.assertEqual(saved["minimum_spacing_minutes"], 10)
+            self.assertEqual(saved["disliked_actions"]["temperature"], 1.0)
+
+    def test_maximum_per_hour_and_minimum_spacing_block_locutions(self) -> None:
+        with TemporaryDirectory() as temporary:
+            ai = AdaptiveAI(Path(temporary) / "ai_memory.json", enabled=True)
+            ai.configure_scheduling(1, 15, False)
+            ai.record_action("time", 9, 0)
+
+            result = ai.recommend_action(9, 15, 1)
+            self.assertIn(result, ("temperature", "humidity", "bulletin"))
+
+    def test_daily_summary_and_daypart_learning_are_available(self) -> None:
+        with TemporaryDirectory() as temporary:
+            ai = AdaptiveAI(Path(temporary) / "ai_memory.json", enabled=True)
+            ai.record_action("temperature", 9, 2)
+
+            summary = ai.daily_summary()
+            self.assertIn("temperatura 1", summary)
+            self.assertTrue(ai._memory["daypart_preferences"])
 
 
 if __name__ == "__main__":

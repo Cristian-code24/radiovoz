@@ -11,8 +11,9 @@ configurada en la aplicación.
 - Deepin OS / Debian: como usuario normal, ejecuta `chmod +x instalar_linux.sh`
   y luego `./instalar_linux.sh` (no uses `sudo` para el script). El instalador
   pedirá permisos para apt y crea `.venv`, instala las bibliotecas
-  del sistema, FFmpeg, una configuración local si no existe y el lanzador
-  `Radio Voz` en el menú de aplicaciones.
+  del sistema, FFmpeg, una configuración local si no existe, el icono y
+  lanzadores de `Radio Voz` en el menú y el escritorio. El lanzador elimina
+  un posible `QT_QPA_PLATFORM` inválido heredado del entorno.
 
 La aplicación permanece en Python/PySide6. El cálculo de RMS tiene un
 acelerador C++ opcional, sin dependencias Python adicionales:
@@ -67,6 +68,9 @@ El disparo automático al fin de pista y la ejecución automática de acciones
 deben probarse primero con el nivel de salida de la cabina. La memoria local se
 guarda en `ai_memory.json` dentro de la carpeta de caché del usuario; apagar la
 IA conserva la memoria y restablece los parámetros manuales.
+Las locuciones horarias tienen un intervalo mínimo de 55 minutos. Si pasan más
+de 3 horas sin una locución horaria, la IA puede recuperarla en el próximo
+fin de pista apropiado para evitar repeticiones excesivas.
 
 ## Estadísticas y archivos locales
 

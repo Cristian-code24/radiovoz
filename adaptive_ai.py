@@ -56,6 +56,24 @@ class AdaptiveAI:
             "version": 1,
             "noise_floor_dbfs": -58.0,
             "noise_samples": 0,
+            "manual_preferences": {
+                "samples": 0,
+                "silence_threshold_dbfs": -48.0,
+                "silence_hold_seconds": 2.0,
+                "silence_wait_seconds": 1.0,
+                "auto_cooldown_seconds": 30.0,
+            },
+            "last_time_announcement_at": 0.0,
+            "last_action": "",
+            "last_action_at": 0.0,
+            "action_times": {},
+            "hourly_counts": {},
+            "daily_summary": {},
+            "disliked_actions": {},
+            "daypart_preferences": {},
+            "conservative_mode": False,
+            "max_locutions_per_hour": 2,
+            "minimum_spacing_minutes": 5,
             "hold_adjustment_seconds": 0.0,
             "wait_adjustment_seconds": 0.0,
             "cooldown_adjustment_seconds": 0.0,
@@ -97,6 +115,91 @@ class AdaptiveAI:
             -35.0,
         )
         memory["noise_samples"] = max(0, int(memory["noise_samples"]))
+        memory["last_time_announcement_at"] = max(
+            0.0,
+            _finite_number(
+                payload.get("last_time_announcement_at", 0.0),
+                "última locución horaria",
+            ),
+        )
+        memory["last_action"] = str(payload.get("last_action", ""))
+        memory["last_action_at"] = max(
+            0.0,
+            _finite_number(payload.get("last_action_at", 0.0), "última acción"),
+        )
+        memory["conservative_mode"] = bool(payload.get("conservative_mode", False))
+        memory["max_locutions_per_hour"] = min(
+            5,
+            max(1, int(payload.get("max_locutions_per_hour", 2))),
+        )
+        memory["minimum_spacing_minutes"] = min(
+            60,
+            max(1, int(payload.get("minimum_spacing_minutes", 5))),
+        )
+        for key in (
+            "action_times",
+            "hourly_counts",
+            "daily_summary",
+            "disliked_actions",
+            "daypart_preferences",
+        ):
+            value = payload.get(key, {})
+            if not isinstance(value, dict):
+                raise ValueError(f"datos inválidos: {key}")
+            memory[key] = value
+        if "manual_preferences" in payload:
+            preferences = payload["manual_preferences"]
+            if not isinstance(preferences, dict):
+                raise ValueError("preferencias manuales inválidas")
+            defaults = memory["manual_preferences"]
+            defaults["samples"] = max(
+                0,
+                int(preferences.get("samples", 0)),
+            )
+            defaults["silence_threshold_dbfs"] = _clamp(
+                _finite_number(
+                    preferences.get(
+                        "silence_threshold_dbfs",
+                        defaults["silence_threshold_dbfs"],
+                    ),
+                    "umbral manual",
+                ),
+                MIN_THRESHOLD_DBFS,
+                MAX_THRESHOLD_DBFS,
+            )
+            defaults["silence_hold_seconds"] = _clamp(
+                _finite_number(
+                    preferences.get(
+                        "silence_hold_seconds",
+                        defaults["silence_hold_seconds"],
+                    ),
+                    "hold manual",
+                ),
+                MIN_HOLD_SECONDS,
+                MAX_HOLD_SECONDS,
+            )
+            defaults["silence_wait_seconds"] = _clamp(
+                _finite_number(
+                    preferences.get(
+                        "silence_wait_seconds",
+                        defaults["silence_wait_seconds"],
+                    ),
+                    "espera manual",
+                ),
+                MIN_WAIT_SECONDS,
+                MAX_WAIT_SECONDS,
+            )
+            defaults["auto_cooldown_seconds"] = _clamp(
+                _finite_number(
+                    preferences.get(
+                        "auto_cooldown_seconds",
+                        defaults["auto_cooldown_seconds"],
+                    ),
+                    "cooldown manual",
+                ),
+                MIN_COOLDOWN_SECONDS,
+                MAX_COOLDOWN_SECONDS,
+            )
         memory["hold_adjustment_seconds"] = _clamp(
             _finite_number(memory["hold_adjustment_seconds"], "hold adjustment"),
             -3.0,
@@ -118,6 +221,24 @@ class AdaptiveAI:
 
     def set_enabled(self, enabled: bool) -> None:
         self.enabled = enabled
+
+    def configure_scheduling(
+        self,
+        max_locutions_per_hour: int,
+        minimum_spacing_minutes: int,
+        conservative_mode: bool,
+    ) -> None:
+        self._memory["max_locutions_per_hour"] = min(
+            5,
+            max(1, int(max_locutions_per_hour)),
+        )
+        self._memory["minimum_spacing_minutes"] = min(
+            60,
+            max(1, int(minimum_spacing_minutes)),
+        )
+        self._memory["conservative_mode"] = bool(conservative_mode)
+        if self.enabled:
+            self.save()
 
     def policy(
         self,
@@ -170,6 +291,67 @@ class AdaptiveAI:
             f"cooldown {float(self._memory['cooldown_adjustment_seconds']):+.1f} s"
         )
 
+    def manual_preferences_reason(self) -> str:
+        preferences = self._memory["manual_preferences"]
+        return (
+            f"{int(preferences['samples'])} preferencias manuales guardadas; "
+            f"umbral {float(preferences['silence_threshold_dbfs']):.1f} dBFS, "
+            f"hold {float(preferences['silence_hold_seconds']):.1f} s, "
+            f"espera {float(preferences['silence_wait_seconds']):.1f} s y "
+            f"cooldown {float(preferences['auto_cooldown_seconds']):.0f} s"
+        )
+
+    def record_manual_preferences(
+        self,
+        silence_threshold_dbfs: float,
+        silence_hold_seconds: float,
+        silence_wait_seconds: float,
+        auto_cooldown_seconds: float,
+    ) -> None:
+        if not self.enabled:
+            return
+        preferences = self._memory["manual_preferences"]
+        samples = int(preferences["samples"]) + 1
+        weight = 1.0 / samples
+
+        def average(current: float, value: float) -> float:
+            return float(current) * (1.0 - weight) + float(value) * weight
+
+        preferences["samples"] = samples
+        preferences["silence_threshold_dbfs"] = _clamp(
+            average(
+                preferences["silence_threshold_dbfs"],
+                silence_threshold_dbfs,
+            ),
+            MIN_THRESHOLD_DBFS,
+            MAX_THRESHOLD_DBFS,
+        )
+        preferences["silence_hold_seconds"] = _clamp(
+            average(
+                preferences["silence_hold_seconds"],
+                silence_hold_seconds,
+            ),
+            MIN_HOLD_SECONDS,
+            MAX_HOLD_SECONDS,
+        )
+        preferences["silence_wait_seconds"] = _clamp(
+            average(
+                preferences["silence_wait_seconds"],
+                silence_wait_seconds,
+            ),
+            MIN_WAIT_SECONDS,
+            MAX_WAIT_SECONDS,
+        )
+        preferences["auto_cooldown_seconds"] = _clamp(
+            average(
+                preferences["auto_cooldown_seconds"],
+                auto_cooldown_seconds,
+            ),
+            MIN_COOLDOWN_SECONDS,
+            MAX_COOLDOWN_SECONDS,
+        )
+        self.save()
+
     def observe_audio_level(self, dbfs: float, manual_threshold_dbfs: float) -> None:
         if not self.enabled or not math.isfinite(dbfs):
             return
@@ -199,6 +381,35 @@ class AdaptiveAI:
         actions = self._memory["contexts"].setdefault(context, {})
         stats = actions.setdefault(action, {"wins": 0.0, "losses": 0.0})
         stats["wins"] += (0.5 if automatic else 1.0) + (0.5 if restarted else 0.0)
+        daypart = self._daypart(hour)
+        preferred = self._memory["daypart_preferences"].setdefault(
+            daypart,
+            {},
+        )
+        preferred[action] = float(preferred.get(action, 0.0)) + 1.0
+        if action in ("time", "bulletin"):
+            self._memory["last_time_announcement_at"] = time.time()
+        now = time.time()
+        if action not in ("jingle1", "jingle2"):
+            self._memory["last_action"] = action
+            self._memory["last_action_at"] = now
+            action_times = self._memory["action_times"]
+            action_times[action] = now
+            hour_key = time.strftime("%Y-%m-%d %H")
+            hourly = self._memory["hourly_counts"]
+            hourly[hour_key] = {
+                **hourly.get(hour_key, {}),
+                action: int(hourly.get(hour_key, {}).get(action, 0)) + 1,
+            }
+            day_key = time.strftime("%Y-%m-%d")
+            daily = self._memory["daily_summary"]
+            day = daily.setdefault(
+                day_key,
+                {"time": 0, "temperature": 0, "humidity": 0, "bulletin": 0,
+                 "stop": 0},
+            )
+            if action in day:
+                day[action] = int(day[action]) + 1
         if seconds_since_silence is not None and seconds_since_silence >= 0:
             adjustment = -0.15 if seconds_since_silence <= 2.0 else (
                 0.15 if seconds_since_silence >= 12.0 else 0.0
@@ -230,7 +441,43 @@ class AdaptiveAI:
             -3.0,
             5.0,
         )
+        day_key = time.strftime("%Y-%m-%d")
+        day = self._memory["daily_summary"].setdefault(
+            day_key,
+            {"time": 0, "temperature": 0, "humidity": 0, "bulletin": 0,
+             "stop": 0},
+        )
+        day["stop"] = int(day["stop"]) + 1
         self.save()
+
+    def record_dislike(
+        self,
+        action: str,
+        hour: int,
+        songs_since_announcement: int,
+    ) -> None:
+        if not self.enabled:
+            return
+        context = self._context_key(hour, songs_since_announcement)
+        actions = self._memory["contexts"].setdefault(context, {})
+        stats = actions.setdefault(action, {"wins": 0.0, "losses": 0.0})
+        stats["losses"] += 2.0
+        dislikes = self._memory["disliked_actions"]
+        dislikes[action] = float(dislikes.get(action, 0.0)) + 1.0
+        self.save()
+
+    def daily_summary(self) -> str:
+        day_key = time.strftime("%Y-%m-%d")
+        day = self._memory["daily_summary"].get(
+            day_key,
+            {"time": 0, "temperature": 0, "humidity": 0, "bulletin": 0,
+             "stop": 0},
+        )
+        return (
+            f"Hoy: hora {day['time']}, temperatura {day['temperature']}, "
+            f"humedad {day['humidity']}, boletín {day['bulletin']}; "
+            f"interrupciones {day['stop']}."
+        )
 
     def recommend_action(
         self,
@@ -242,10 +489,44 @@ class AdaptiveAI:
         available = tuple(dict.fromkeys(actions))
         if not available:
             raise ValueError("Se necesita al menos una acción para recomendar.")
-        if minute == 0 and "time" in available:
+        now = time.time()
+        spacing_seconds = int(self._memory["minimum_spacing_minutes"]) * 60
+        elapsed_last = (
+            now - float(self._memory["last_action_at"])
+            if float(self._memory["last_action_at"]) > 0
+            else float("inf")
+        )
+        elapsed_minutes = (
+            (now - float(self._memory["last_time_announcement_at"])) / 60.0
+            if float(self._memory["last_time_announcement_at"]) > 0
+            else float("inf")
+        )
+        time_allowed = "time" in available and elapsed_minutes >= 55.0
+        if time_allowed and minute == 0:
             return "time"
+        if elapsed_last < spacing_seconds:
+            available = tuple(
+                action for action in available
+                if action != str(self._memory["last_action"])
+            )
+        hour_key = time.strftime("%Y-%m-%d %H")
+        hourly = self._memory["hourly_counts"].get(hour_key, {})
+        hourly_total = sum(int(count) for count in hourly.values())
+        if hourly_total >= int(self._memory["max_locutions_per_hour"]):
+            available = tuple(
+                action for action in available
+                if action not in ("time", "temperature", "humidity", "bulletin")
+            )
+        if not available:
+            return "temperature"
+        if "time" in available and elapsed_minutes < 55.0:
+            available = tuple(action for action in available if action != "time")
+            if not available:
+                raise ValueError("No hay acciones disponibles para recomendar.")
         if songs_since_announcement >= 3 and "bulletin" in available:
             return "bulletin"
+        if time_allowed and elapsed_minutes >= 180.0:
+            return "time"
         context = self._memory["contexts"].get(
             self._context_key(hour, songs_since_announcement), {}
         )
@@ -261,6 +542,22 @@ class AdaptiveAI:
             trials = wins + losses
             mean_reward = (wins + 1.0) / (trials + 2.0)
             exploration = math.sqrt(math.log(total + 2.0) / (trials + 1.0))
+            if self._memory["conservative_mode"] and trials < 3.0:
+                mean_reward -= 0.35
+            if action == str(self._memory["last_action"]):
+                mean_reward -= 0.25
+            dislike_count = float(
+                self._memory["disliked_actions"].get(action, 0.0)
+            )
+            mean_reward -= min(0.5, dislike_count * 0.15)
+            preferred = self._memory["daypart_preferences"].get(
+                self._daypart(hour),
+                {},
+            )
+            preferred_count = float(preferred.get(action, 0.0))
+            preferred_total = sum(float(value) for value in preferred.values())
+            if preferred_total:
+                mean_reward += 0.15 * preferred_count / preferred_total
             return mean_reward + 0.2 * exploration, -available.index(action), action
 
         return max(available, key=score)
@@ -290,6 +587,22 @@ class AdaptiveAI:
         daypart = hour // 6
         song_bucket = min(5, max(0, songs_since_announcement))
         return f"{daypart}:{song_bucket}"
+
+    @staticmethod
+    def _daypart(hour: int) -> str:
+        if 5 <= hour < 12:
+            base = "morning"
+        elif 12 <= hour < 18:
+            base = "afternoon"
+        elif 18 <= hour < 22:
+            base = "evening"
+        else:
+            base = "night"
+        return (
+            f"weekend-{base}"
+            if time.localtime().tm_wday >= 5
+            else base
+        )
 
 
 def _finite_number(value: object, label: str) -> float:

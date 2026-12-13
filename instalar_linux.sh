@@ -5,6 +5,8 @@ APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="$APP_DIR/.venv"
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DESKTOP_FILE="$DESKTOP_DIR/radio-voz.desktop"
+ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+ICON_FILE="$ICON_DIR/radio-voz.svg"
 
 desktop_quote() {
     local value="$1"
@@ -60,19 +62,56 @@ else
     echo "g++ no está instalado; se usará la implementación Python del RMS."
 fi
 
-mkdir -p "$DESKTOP_DIR"
-cat > "$DESKTOP_FILE" <<EOF
+mkdir -p "$DESKTOP_DIR" "$ICON_DIR"
+install -m 644 "$APP_DIR/assets/radio-voz.svg" "$ICON_FILE"
+
+write_launcher() {
+    local destination="$1"
+    cat > "$destination" <<EOF
 [Desktop Entry]
 Version=1.0
 Type=Application
 Name=Radio Voz
 Comment=Panel de locución automática para Mixxx
-Exec=$(desktop_quote "$VENV_DIR/bin/python") $(desktop_quote "$APP_DIR/main.py")
+Exec=env -u QT_QPA_PLATFORM $(desktop_quote "$VENV_DIR/bin/python") $(desktop_quote "$APP_DIR/main.py")
+Icon=$APP_DIR/assets/radio-voz.svg
 Terminal=false
 Categories=AudioVideo;Audio;
+StartupWMClass=radio-voz
 EOF
-chmod 644 "$DESKTOP_FILE"
+    chmod 644 "$destination"
+}
+
+write_launcher "$DESKTOP_FILE"
+
+USER_DESKTOP=""
+if command -v xdg-user-dir >/dev/null 2>&1; then
+    USER_DESKTOP="$(xdg-user-dir DESKTOP)"
+fi
+if [[ -z "$USER_DESKTOP" || ! -d "$USER_DESKTOP" ]]; then
+    for candidate in "$HOME/Desktop" "$HOME/Escritorio"; do
+        if [[ -d "$candidate" ]]; then
+            USER_DESKTOP="$candidate"
+            break
+        fi
+    done
+fi
+if [[ -n "$USER_DESKTOP" && -d "$USER_DESKTOP" ]]; then
+    write_launcher "$USER_DESKTOP/radio-voz.desktop"
+    chmod 755 "$USER_DESKTOP/radio-voz.desktop"
+    if command -v gio >/dev/null 2>&1; then
+        if ! gio set "$USER_DESKTOP/radio-voz.desktop" metadata::trusted true; then
+            echo "Marca radio-voz.desktop como confiable desde el menú contextual del escritorio."
+        fi
+    fi
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$DESKTOP_DIR"
+fi
 
 echo "Instalación terminada."
 echo "Lanzador creado en: $DESKTOP_FILE"
+if [[ -n "$USER_DESKTOP" && -d "$USER_DESKTOP" ]]; then
+    echo "Acceso directo creado en: $USER_DESKTOP/radio-voz.desktop"
+fi
 echo "Ejecuta también desde terminal con: $VENV_DIR/bin/python $APP_DIR/main.py"
