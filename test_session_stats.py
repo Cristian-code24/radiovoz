@@ -30,6 +30,50 @@ class SessionStatsTests(unittest.TestCase):
                 stats.record("level", dbfs=float("nan"))
             self.assertEqual(stats.records(), [])
 
+    def test_reload_restores_latest_session_and_ignores_corrupt_lines(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session_stats.jsonl"
+            original = SessionStats(path)
+            original.record("action_started", category="manual", action="time")
+            original_session_id = original.session_id
+            with path.open("a", encoding="utf-8") as output:
+                output.write("{corrupt json\n")
+
+            restored = SessionStats(path)
+
+            self.assertEqual(restored.session_id, original_session_id)
+            self.assertEqual(len(restored.records()), 1)
+            self.assertEqual(restored.records()[0]["category"], "manual")
+
+    def test_new_visual_session_is_persisted_without_deleting_history(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session_stats.jsonl"
+            stats = SessionStats(path)
+            stats.record("action_started", category="automatic", action="humidity")
+            previous_session_id = stats.session_id
+
+            new_session_id = stats.start_new_session()
+            stats.record("level", dbfs=-32.5)
+            restored = SessionStats(path)
+
+            self.assertNotEqual(new_session_id, previous_session_id)
+            self.assertEqual(restored.session_id, new_session_id)
+            self.assertEqual(len(restored.records()), 3)
+            self.assertEqual(restored.records()[0]["session_id"], previous_session_id)
+            self.assertEqual(restored.records()[1]["event"], "session_view_reset")
+            self.assertEqual(restored.records()[2]["dbfs"], -32.5)
+
+    def test_empty_or_corrupt_history_starts_with_an_empty_view(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "session_stats.jsonl"
+            path.touch()
+            stats = SessionStats(path)
+            self.assertEqual(stats.records(), [])
+
+            path.write_bytes(b"not json\n\xff\n")
+            stats.reload()
+            self.assertEqual(stats.records(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -71,6 +71,9 @@ IA conserva la memoria y restablece los parámetros manuales.
 Las locuciones horarias tienen un intervalo mínimo de 55 minutos. Si pasan más
 de 3 horas sin una locución horaria, la IA puede recuperarla en el próximo
 fin de pista apropiado para evitar repeticiones excesivas.
+Los botones **Me gustó** y **No me gustó** actualizan las preferencias locales;
+cada sugerencia o locución admite una sola valoración para evitar duplicar
+recompensas.
 
 ## Estadísticas y archivos locales
 
@@ -99,3 +102,69 @@ heredado y el directorio `Lang/` no tienen referencias en el código y se
 ignoran, pero no se eliminan del árbol de trabajo.
 
 Atajos: `F1` Hora, `F2` Temperatura, `F3` Humedad, `F4` Boletín y `Esc` Detener.
+
+## Prototipo neuronal local (solo laboratorio)
+
+El laboratorio MLP es una simulación independiente de la aplicación de cabina:
+no reproduce audio ni activa transmisión. Registra acciones y feedback en
+`${XDG_CACHE_HOME:-~/.cache}/radio-voz/nn_lab/events.jsonl`, entrena un MLP en CPU
+y guarda el modelo local `nn_bandit.pt`. La pérdida de la última ejecución se
+conserva en `train_metrics.json`.
+Sus recomendaciones siempre quedan subordinadas al máximo por hora, cooldown y
+la prohibición de disparar durante una pista. No reemplaza ni modifica los
+límites seguros de cabina.
+
+La actividad de cabina (locuciones, cortes y niveles RMS) se conserva en
+`${XDG_STATE_HOME:-~/.local/state}/radio-voz/session_stats.jsonl`. Al reiniciar,
+Estadísticas restaura la vista activa desde ese historial. **Nueva sesión /
+Limpiar vista** inicia un corte visual sin borrar ese historial, `events.jsonl`
+ni `nn_bandit.pt`. La memoria acumulada de la IA adaptativa se guarda en
+`${XDG_CACHE_HOME:-~/.cache}/radio-voz/ai_memory.json`.
+
+Instala las dependencias de Radio Voz y del laboratorio en el entorno aislado
+`.venv-nn` y ejecuta las pruebas:
+
+```sh
+python3 -m venv .venv-nn
+.venv-nn/bin/python -m pip install -r requirements.txt -r requirements-nn-lab.txt
+.venv-nn/bin/python -m unittest test_nn_lab.py test_live_nn_view.py test_viz_stats.py test_session_stats.py test_adaptive_ai.py
+```
+
+El acceso directo de Radio Voz usa este mismo entorno. Inicia la aplicación con:
+
+```sh
+.venv-nn/bin/python main.py
+```
+
+Inicia la consola de simulación con:
+
+```sh
+.venv-nn/bin/python demo_lab.py
+```
+
+La sección **Estadísticas** de Radio Voz incluye la pestaña **Red neuronal / Lab NN**
+con controles, visor en vivo y gráficos. Para abrir directamente esa misma
+ventana en el entorno aislado:
+
+```sh
+.venv-nn/bin/python stats_panel.py
+```
+
+La pestaña refresca la red cada 280 ms solo mientras está activa, entrena en un
+hilo de trabajo y muestra estado vacío si todavía no hay datos. También se puede
+usar el modo de terminal (`.venv-nn/bin/python demo_lab.py`). Sus comandos son `track_end`,
+`launch ACTION`, `playing on|off`, `finish`,
+`like`, `dislike`, `stop`, `restart` y `train`. El disparador periódico está
+apagado por defecto; `--interval-30s` lo habilita explícitamente solo para
+pruebas locales. Para entrenar desde la terminal:
+
+```sh
+.venv-nn/bin/python train_nn.py
+```
+
+El entrenamiento se puede repetir desde cero o usar `--incremental` para
+continuar desde un checkpoint válido. Las muestras insuficientes para la
+recomendación neuronal (<30) usan una acción determinista de respaldo; un modelo
+ausente o inválido también deja disponible ese fallback. Cada entrenamiento
+guarda la curva por época en `train_metrics.json` y genera las gráficas de
+recompensa, frecuencia por hora y RMS dentro de `nn_dashboard/`.

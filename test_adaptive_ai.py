@@ -48,6 +48,23 @@ class AdaptiveAITests(unittest.TestCase):
             reloaded._memory["max_locutions_per_hour"] = 5
             self.assertEqual(reloaded.recommend_action(14, 20, 2), "bulletin")
 
+    def test_like_feedback_updates_context_and_local_preferences(self) -> None:
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "ai_memory.json"
+            ai = AdaptiveAI(path, enabled=True)
+            ai.record_like("temperature", 14, 2)
+
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                saved["contexts"]["2:2"]["temperature"],
+                {"wins": 1.0, "losses": 0.0},
+            )
+            self.assertEqual(saved["liked_actions"]["temperature"], 1.0)
+            self.assertEqual(
+                saved["daypart_preferences"][ai._daypart(14)]["temperature"],
+                1.0,
+            )
+
     def test_manual_preferences_are_persisted_and_reloaded(self) -> None:
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / "ai_memory.json"

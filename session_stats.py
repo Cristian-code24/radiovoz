@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections import deque
 from datetime import datetime, timezone
@@ -11,6 +12,8 @@ from uuid import uuid4
 
 MAX_STATS_BYTES = 2 * 1024 * 1024
 MAX_STATS_LINES = 8000
+
+logger = logging.getLogger(__name__)
 
 
 class SessionStats:
@@ -47,6 +50,16 @@ class SessionStats:
         self._last_level_at = now
         self.record("level", dbfs=round(dbfs, 2))
 
+    def start_new_session(self) -> str:
+        previous_session_id = self.session_id
+        self.session_id = uuid4().hex
+        try:
+            self.record("session_view_reset")
+        except (OSError, TypeError, ValueError):
+            self.session_id = previous_session_id
+            raise
+        return self.session_id
+
     def records(self, limit: int = 4000) -> list[dict[str, Any]]:
         return list(self._recent)[-limit:]
 
@@ -57,14 +70,26 @@ class SessionStats:
     def _load_recent(self) -> None:
         if not self.path.exists():
             return
-        with self.path.open("r", encoding="utf-8") as source:
-            for line in deque(source, maxlen=MAX_STATS_LINES):
+        latest_session_id: str | None = None
+        with self.path.open("rb") as source:
+            recent_lines = deque(enumerate(source, start=1), maxlen=MAX_STATS_LINES)
+            for line_number, line in recent_lines:
                 try:
                     value = json.loads(line)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    logger.warning(
+                        "Se ignora línea inválida %s de %s",
+                        line_number,
+                        self.path,
+                    )
                     continue
                 if isinstance(value, dict):
                     self._recent.append(value)
+                    session_id = value.get("session_id")
+                    if isinstance(session_id, str) and session_id:
+                        latest_session_id = session_id
+        if latest_session_id is not None:
+            self.session_id = latest_session_id
 
     def _compact(self) -> None:
         lines: deque[str] = deque(maxlen=MAX_STATS_LINES)

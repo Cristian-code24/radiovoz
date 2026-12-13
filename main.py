@@ -226,6 +226,9 @@ class RadioAnnouncer(QMainWindow):
         self._last_hour_action_at: float | None = None
         self._last_action: str | None = None
         self._last_action_songs = 0
+        self._feedback_action: str | None = None
+        self._feedback_songs = 0
+        self._feedback_recorded = False
         self._songs_since_announcement = 0
         self._pending_auto_action: str | None = None
         self._pending_block_logged = False
@@ -429,7 +432,9 @@ class RadioAnnouncer(QMainWindow):
         self.ai_min_spacing = QSpinBox()
         self.ai_min_spacing.setRange(1, 60)
         self.ai_min_spacing.setSuffix(" min")
-        self.ai_dislike_button = QPushButton("No me gustó la última locución")
+        self.ai_like_button = QPushButton("Me gustó")
+        self.ai_like_button.setObjectName("likeButton")
+        self.ai_dislike_button = QPushButton("No me gustó")
         self.ai_dislike_button.setObjectName("stopButton")
         self.reset_ai_button = QPushButton("Reiniciar memoria IA")
         self.ai_suggestion_label = QLabel("Sugerencia: activa el monitor para analizar la salida.")
@@ -461,7 +466,8 @@ class RadioAnnouncer(QMainWindow):
         automation_layout.addWidget(self.ai_max_per_hour, 9, 2)
         automation_layout.addWidget(QLabel("Espaciado"), 9, 3)
         automation_layout.addWidget(self.ai_min_spacing, 10, 0)
-        automation_layout.addWidget(self.ai_dislike_button, 10, 1, 1, 3)
+        automation_layout.addWidget(self.ai_like_button, 10, 1)
+        automation_layout.addWidget(self.ai_dislike_button, 10, 2, 1, 2)
         automation_layout.addWidget(self.ai_suggestion_label, 11, 0, 1, 4)
         layout.addWidget(automation)
 
@@ -617,6 +623,7 @@ class RadioAnnouncer(QMainWindow):
         self.ai_toggle.toggled.connect(self._on_ai_toggled)
         self.ai_auto_execute.toggled.connect(self._on_ai_auto_execute_toggled)
         self.ai_apply_parameters.toggled.connect(self._on_ai_apply_parameters_toggled)
+        self.ai_like_button.clicked.connect(self._record_ai_like)
         self.ai_dislike_button.clicked.connect(self._record_ai_dislike)
         self.reset_ai_button.clicked.connect(self._reset_ai_memory)
         self.statistics_button.clicked.connect(self._open_statistics)
@@ -669,6 +676,9 @@ class RadioAnnouncer(QMainWindow):
             QPushButton#stopButton {{ background: #7d3439; border-color: #b64c52;
                                      color: white; font-size: 15px; }}
             QPushButton#stopButton:hover {{ background: #9a3e45; }}
+            QPushButton#likeButton {{ background: #245c4b; border-color: #3a9a75;
+                                     color: #e8fff5; }}
+            QPushButton#likeButton:hover {{ background: #2e765d; }}
             QPushButton#aiToggle {{ background: #4a3b2a; border-color: #a77a3b;
                                    color: #ffe4ae; font-weight: 700; }}
             QPushButton#aiToggle:checked {{ background: #145e50; border-color: #4ab99a;
@@ -702,6 +712,7 @@ class RadioAnnouncer(QMainWindow):
                 session_id=self.stats.session_id,
                 store=self.stats,
                 parent=self,
+                lab_data_dir=_user_data_dir() / "nn_lab",
             )
             self._stats_window.finished.connect(
                 lambda _result: setattr(self, "_stats_window", None)
@@ -898,6 +909,9 @@ class RadioAnnouncer(QMainWindow):
             self._last_hour_action_at = time.monotonic()
         songs_since_last = self._songs_since_announcement
         self._last_action_songs = songs_since_last
+        self._feedback_action = action
+        self._feedback_songs = songs_since_last
+        self._feedback_recorded = False
         self._songs_since_announcement = 0
         self.log(
             f"Locución {action} iniciada/reiniciada"
@@ -1161,6 +1175,9 @@ class RadioAnnouncer(QMainWindow):
                 datetime.now().minute,
                 self._songs_since_announcement,
             )
+            self._feedback_action = suggestion
+            self._feedback_songs = self._songs_since_announcement
+            self._feedback_recorded = False
             self.ai_suggestion_label.setText(
                 f"Sugerencia IA: {self._action_label(suggestion)} "
                 f"({self._songs_since_announcement} silencios desde la última locución). "
@@ -1368,36 +1385,53 @@ class RadioAnnouncer(QMainWindow):
         if self.ai.enabled:
             self._manual_policy()
 
+    def _record_ai_like(self) -> None:
+        self._record_ai_feedback(liked=True)
+
     def _record_ai_dislike(self) -> None:
+        self._record_ai_feedback(liked=False)
+
+    def _record_ai_feedback(self, *, liked: bool) -> None:
         if not self.ai.enabled:
             QMessageBox.information(
                 self,
                 "Aprendizaje IA",
-                "Activa la IA Adaptativa para registrar esta penalización.",
+                "Activa la IA Adaptativa para registrar esta valoración.",
             )
             return
-        action = self._last_action
+        action = self._feedback_action
         if not action:
             QMessageBox.information(
                 self,
                 "Aprendizaje IA",
-                "Todavía no hay una locución reciente para penalizar.",
+                "Todavía no hay una locución reciente para valorar.",
+            )
+            return
+        if self._feedback_recorded:
+            QMessageBox.information(
+                self,
+                "Aprendizaje IA",
+                "Esta locución ya recibió una valoración; no se aplicó otra recompensa.",
             )
             return
         try:
-            self.ai.record_dislike(
-                action,
-                datetime.now().hour,
-                self._last_action_songs,
-            )
+            record_feedback = self.ai.record_like if liked else self.ai.record_dislike
+            record_feedback(action, datetime.now().hour, self._feedback_songs)
         except (OSError, RuntimeError, ValueError) as error:
-            self.log(f"No se pudo registrar la penalización IA: {error}")
+            self.log(f"No se pudo registrar la valoración IA: {error}")
             return
-        self.log(f"Locución '{self._action_label(action)}' marcada como no deseada.")
-        self.ai_suggestion_label.setText(
-            f"Penalización aplicada: {self._action_label(action)}. "
-            + self.ai.daily_summary()
-        )
+        self._feedback_recorded = True
+        label = self._action_label(action)
+        if liked:
+            self.log(f"Locución '{label}' marcada como útil.")
+            self.ai_suggestion_label.setText(
+                f"Valoración positiva aplicada: {label}. " + self.ai.daily_summary()
+            )
+        else:
+            self.log(f"Locución '{label}' marcada como no deseada.")
+            self.ai_suggestion_label.setText(
+                f"Penalización aplicada: {label}. " + self.ai.daily_summary()
+            )
 
     def _reset_ai_memory(self) -> None:
         answer = QMessageBox.question(

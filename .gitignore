@@ -1,4 +1,5 @@
 .venv/
+.venv-nn/
 venv/
 __pycache__/
 *.py[cod]
@@ -18,5 +19,9 @@ config.json
 ai_memory.json
 *.tmp
 *.log
+events.jsonl
+nn_bandit.pt
+train_metrics.json
+nn_dashboard/
 Lang/
 *.chm

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 APP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-VENV_DIR="$APP_DIR/.venv"
+VENV_DIR="$APP_DIR/.venv-nn"
 DESKTOP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 DESKTOP_FILE="$DESKTOP_DIR/radio-voz.desktop"
 ICON_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
@@ -48,7 +48,9 @@ if ! python3 -m venv "$VENV_DIR"; then
 fi
 
 "$VENV_DIR/bin/python" -m pip install --upgrade pip
-"$VENV_DIR/bin/python" -m pip install -r "$APP_DIR/requirements.txt"
+"$VENV_DIR/bin/python" -m pip install \
+    -r "$APP_DIR/requirements.txt" \
+    -r "$APP_DIR/requirements-nn-lab.txt"
 
 if [[ ! -e "$APP_DIR/config.json" ]]; then
     cp "$APP_DIR/config.example.json" "$APP_DIR/config.json"

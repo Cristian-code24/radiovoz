@@ -70,6 +70,7 @@ class AdaptiveAI:
             "hourly_counts": {},
             "daily_summary": {},
             "disliked_actions": {},
+            "liked_actions": {},
             "daypart_preferences": {},
             "conservative_mode": False,
             "max_locutions_per_hour": 2,
@@ -141,6 +142,7 @@ class AdaptiveAI:
             "hourly_counts",
             "daily_summary",
             "disliked_actions",
+            "liked_actions",
             "daypart_preferences",
         ):
             value = payload.get(key, {})
@@ -466,6 +468,25 @@ class AdaptiveAI:
         dislikes[action] = float(dislikes.get(action, 0.0)) + 1.0
         self.save()
 
+    def record_like(
+        self,
+        action: str,
+        hour: int,
+        songs_since_announcement: int,
+    ) -> None:
+        if not self.enabled:
+            return
+        context = self._context_key(hour, songs_since_announcement)
+        actions = self._memory["contexts"].setdefault(context, {})
+        stats = actions.setdefault(action, {"wins": 0.0, "losses": 0.0})
+        stats["wins"] += 1.0
+        likes = self._memory["liked_actions"]
+        likes[action] = float(likes.get(action, 0.0)) + 1.0
+        daypart = self._daypart(hour)
+        preferred = self._memory["daypart_preferences"].setdefault(daypart, {})
+        preferred[action] = float(preferred.get(action, 0.0)) + 1.0
+        self.save()
+
     def daily_summary(self) -> str:
         day_key = time.strftime("%Y-%m-%d")
         day = self._memory["daily_summary"].get(
@@ -550,6 +571,8 @@ class AdaptiveAI:
                 self._memory["disliked_actions"].get(action, 0.0)
             )
             mean_reward -= min(0.5, dislike_count * 0.15)
+            like_count = float(self._memory["liked_actions"].get(action, 0.0))
+            mean_reward += min(0.5, like_count * 0.15)
             preferred = self._memory["daypart_preferences"].get(
                 self._daypart(hour),
                 {},

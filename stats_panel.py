@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -133,6 +134,8 @@ class StatisticsDialog(QDialog):
         session_id: str | None = None,
         store: SessionStats | None = None,
         parent: QWidget | None = None,
+        lab_data_dir: Path | None = None,
+        lab_interval_30s: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Radio Voz · Estadísticas")
@@ -140,6 +143,13 @@ class StatisticsDialog(QDialog):
         self.store = store or SessionStats(stats_path)
         self._reload_from_disk = store is None
         self.session_id = session_id
+        self.lab_data_dir = Path(lab_data_dir) if lab_data_dir else (
+            Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+            / "radio-voz"
+            / "nn_lab"
+        )
+        self.lab_interval_30s = lab_interval_30s
+        self.lab_tab: QWidget | None = None
         self._build_ui()
         _apply_style(self)
         self.refresh()
@@ -149,15 +159,27 @@ class StatisticsDialog(QDialog):
         self._timer.start()
 
     def _build_ui(self) -> None:
-        layout = QVBoxLayout(self)
+        root_layout = QVBoxLayout(self)
+        self.tabs = QTabWidget(self)
+        session_page = QWidget(self.tabs)
+        layout = QVBoxLayout(session_page)
         header = QHBoxLayout()
         title = QLabel("ESTADÍSTICAS DE SESIÓN")
         title.setObjectName("appTitle")
         header.addWidget(title)
+        self.session_status = QLabel("")
+        self.session_status.setWordWrap(True)
+        header.addWidget(self.session_status)
         header.addStretch()
         refresh_button = QPushButton("Actualizar")
         refresh_button.clicked.connect(self.refresh)
         header.addWidget(refresh_button)
+        self.new_session_button = QPushButton("Nueva sesión / Limpiar vista")
+        self.new_session_button.setToolTip(
+            "Inicia una vista nueva sin borrar el historial ni el modelo del laboratorio."
+        )
+        self.new_session_button.clicked.connect(self.start_new_visual_session)
+        header.addWidget(self.new_session_button)
         layout.addLayout(header)
 
         metrics_box = QGroupBox("Resumen")
@@ -208,6 +230,76 @@ class StatisticsDialog(QDialog):
         details.addWidget(self.policy_summary)
         details.addWidget(self.event_summary)
         layout.addLayout(details)
+        self.tabs.addTab(session_page, "Sesión")
+        self._build_lab_tab()
+        root_layout.addWidget(self.tabs)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
+
+    def start_new_visual_session(self) -> None:
+        try:
+            self.session_id = self.store.start_new_session()
+        except (OSError, TypeError, ValueError) as error:
+            self.session_status.setText(f"No se pudo iniciar una vista nueva: {error}")
+            return
+        self.session_status.setText(
+            "Vista nueva; historial, eventos y modelo conservados."
+        )
+        self.refresh()
+
+    def _build_lab_tab(self) -> None:
+        try:
+            from viz_stats import NeuralLabTab
+
+            self.lab_tab = NeuralLabTab(
+                self.lab_data_dir,
+                interval_30s=self.lab_interval_30s,
+                parent=self.tabs,
+            )
+        except ModuleNotFoundError as error:
+            if error.name not in ("torch", "numpy", "matplotlib"):
+                raise
+            unavailable = QWidget(self.tabs)
+            layout = QVBoxLayout(unavailable)
+            notice = QLabel(
+                f"El laboratorio neuronal no está disponible en este entorno "
+                f"(falta {error.name or 'una dependencia opcional'}). Instala "
+                "requirements-nn-lab.txt para activar la red, los gráficos y el "
+                "entrenamiento local.\n\n"
+                "Para abrir Radio Voz con el laboratorio activo desde la raíz "
+                "del proyecto:\n"
+                ".venv-nn/bin/python -m pip install -r requirements.txt "
+                "-r requirements-nn-lab.txt\n"
+                ".venv-nn/bin/python main.py\n\n"
+                "Para abrir únicamente Estadísticas:\n"
+                ".venv-nn/bin/python stats_panel.py"
+            )
+            notice.setWordWrap(True)
+            layout.addWidget(notice)
+            layout.addStretch()
+            self.lab_tab = unavailable
+        self.tabs.addTab(self.lab_tab, "Red neuronal / Lab NN")
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.lab_tab is not None and hasattr(self.lab_tab, "set_active"):
+            self.lab_tab.set_active(index == self.tabs.indexOf(self.lab_tab))
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._on_tab_changed(self.tabs.currentIndex())
+
+    def hideEvent(self, event) -> None:
+        if self.lab_tab is not None and hasattr(self.lab_tab, "set_active"):
+            self.lab_tab.set_active(False)
+        super().hideEvent(event)
+
+    def closeEvent(self, event) -> None:
+        if self.lab_tab is not None and getattr(self.lab_tab, "is_training", False):
+            self.lab_tab.status_label.setText(
+                "Espera a que termine el entrenamiento antes de cerrar Estadísticas."
+            )
+            event.ignore()
+            return
+        event.accept()
 
     def refresh(self) -> None:
         if self._reload_from_disk:
@@ -230,6 +322,10 @@ class StatisticsDialog(QDialog):
                 record for record in records
                 if record.get("session_id") == latest_session
             ]
+        records = [
+            record for record in records
+            if record.get("event") != "session_view_reset"
+        ]
         levels = [
             float(record["dbfs"])
             for record in records
@@ -258,25 +354,40 @@ class StatisticsDialog(QDialog):
         self.metric_labels["automatic"].setText(str(categories["automatic"]))
         self.metric_labels["cut"].setText(str(categories["cut"]))
         self.metric_labels["cooldown"].setText(str(categories["cooldown"]))
-        timestamps: list[datetime] = []
+        timestamped_records: list[tuple[dict[str, Any], datetime]] = []
         for record in records:
             timestamp = record.get("timestamp")
             if isinstance(timestamp, str):
                 try:
-                    timestamps.append(datetime.fromisoformat(timestamp))
+                    parsed = datetime.fromisoformat(timestamp)
                 except ValueError:
                     continue
-        if timestamps:
-            start = min(timestamps)
-            end_record = next(
-                (record for record in reversed(records) if record.get("event") == "session_end"),
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=timezone.utc)
+                timestamped_records.append((record, parsed))
+        if timestamped_records:
+            latest_start = next(
+                (
+                    timestamp
+                    for record, timestamp in reversed(timestamped_records)
+                    if record.get("event") == "session_start"
+                ),
                 None,
             )
-            end = (
-                datetime.fromisoformat(str(end_record["timestamp"]))
-                if end_record
-                else datetime.now(timezone.utc)
-            )
+            if latest_start is not None:
+                end = next(
+                    (
+                        timestamp
+                        for record, timestamp in reversed(timestamped_records)
+                        if record.get("event") == "session_end"
+                        and timestamp >= latest_start
+                    ),
+                    datetime.now(timezone.utc),
+                )
+                start = latest_start
+            else:
+                start = min(timestamp for _, timestamp in timestamped_records)
+                end = max(timestamp for _, timestamp in timestamped_records)
             elapsed_minutes = max(0, int((end - start).total_seconds() // 60))
             self.metric_labels["duration"].setText(
                 f"{elapsed_minutes // 60} h {elapsed_minutes % 60:02d} min"
